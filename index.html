@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="顔上げ">
+<title>顔上げミュージック</title>
+<style>
+:root{--bg:#fffdf6;--ink:#1d1b16;--on:#1f9d55;--off:#8a8579;--line:#e4dfd2}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 -apple-system,"Hiragino Sans",sans-serif;padding:16px;max-width:640px;margin-inline:auto}
+h1{font-size:26px;margin:4px 0 12px}
+#state{font-size:30px;font-weight:700;text-align:center;padding:28px 12px;border-radius:20px;background:var(--off);color:#fff;transition:background .3s}
+#state.on{background:var(--on)}
+#state.wait{background:#c58a12}
+video{width:120px;border-radius:12px;transform:scaleX(-1);display:block;margin:12px auto 0;background:#000}
+#info{text-align:center;color:#555;margin:6px 0 0;font-size:15px}
+#meter{position:relative;height:18px;background:var(--line);border-radius:9px;margin:10px 0 0;overflow:hidden}
+#band{position:absolute;inset:0 auto 0 0;background:#bfe8cf}
+#bar{position:absolute;top:0;bottom:0;width:4px;background:var(--ink);left:0}
+button{font:inherit;font-weight:700;width:100%;min-height:56px;border:0;border-radius:14px;margin:8px 0;background:var(--ink);color:#fff}
+button:disabled{opacity:.35}
+button.sub{background:#fff;color:var(--ink);border:2px solid var(--ink)}
+.box{border-top:1px solid var(--line);margin-top:16px;padding-top:8px}
+label{display:block;margin:12px 0 2px;font-weight:600}
+input[type=range]{width:100%;height:36px}
+input[type=file]{font-size:16px;margin:6px 0}
+#songs{font-size:15px;color:#555;margin:4px 0}
+.note{font-size:14px;color:#666}
+[hidden]{display:none!important}
+#modes{display:flex;gap:8px;margin-bottom:12px}
+#modes button{margin:0;min-height:48px;background:#fff;color:var(--ink);border:2px solid var(--ink)}
+#modes button.sel{background:var(--ink);color:#fff}
+#ytWrap{aspect-ratio:16/9;margin-top:12px;background:#000;border-radius:12px;overflow:hidden}
+#ytWrap iframe{width:100%;height:100%;border:0;display:block}
+input[type=url]{width:100%;font-size:16px;padding:12px;border:2px solid var(--line);border-radius:10px;background:#fff}
+.yi{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.yi span{flex:1;font-size:15px;overflow-wrap:anywhere}
+.yi.sel span{font-weight:700}
+.yi button{width:auto;min-height:44px;padding:0 14px;margin:0}
+</style>
+</head>
+<body>
+<h1>顔上げミュージック</h1>
+
+<div id="modes">
+  <button id="mMusic">音楽</button>
+  <button id="mYt">YouTube</button>
+</div>
+
+<div id="state">「はじめる」を押してください</div>
+<div id="ytWrap" hidden><div id="yt"></div></div>
+<video id="cam" playsinline muted></video>
+<div id="meter"><div id="band"></div><div id="bar"></div></div>
+<p id="info"></p>
+
+<button id="start">はじめる</button>
+<button id="calib" class="sub" disabled>今の顔の向きを「前」にする</button>
+<button id="stop" class="sub" disabled>おわる（音楽・動画とカメラを止める）</button>
+
+<div class="box" id="ytBox" hidden>
+  <label for="ytUrl">YouTubeの動画のアドレスを貼りつける</label>
+  <input type="url" id="ytUrl" placeholder="https://www.youtube.com/watch?v=…">
+  <button id="ytAdd" class="sub">この動画を加える</button>
+  <div id="ytList"></div>
+  <p class="note">動画を選んだら、上の動画を1回指で押して再生してください。そのあとは、顔の向きで進んだり止まったりします。</p>
+</div>
+
+<div class="box" id="musicBox">
+  <label for="files">曲を足す（いくつでも。動画のファイルは音だけ鳴ります）</label>
+  <input type="file" id="files" accept="audio/*,video/*,.mov,.mp4,.m4a" multiple>
+  <div id="songs">曲：まだ選んでいません</div>
+</div>
+
+<div class="box">
+  <label for="tol">「前」とみなす広さ：<span id="tolV"></span>度</label>
+  <input type="range" id="tol" min="5" max="40" step="1" value="15">
+  <label for="startDelay">鳴りはじめるまで：<span id="startDelayV"></span>秒</label>
+  <input type="range" id="startDelay" min="0" max="3" step="0.5" value="0.5">
+  <label for="stopDelay">止まるまで：<span id="stopDelayV"></span>秒</label>
+  <input type="range" id="stopDelay" min="0.5" max="6" step="0.5" value="2">
+  <p class="note">カメラの映像は、このiPhoneの中だけで使います。どこにも送りません。</p>
+</div>
+
+<script type="module">
+import {FilesetResolver, FaceLandmarker} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const $ = id => document.getElementById(id);
+const stateEl = $("state"), info = $("info"), video = $("cam");
+const audio = new Audio();
+audio.playsInline = true;
+
+// ---- 設定（このiPhoneに覚えておく） ----
+const sliders = ["tol", "startDelay", "stopDelay"];
+for (const id of sliders) {
+  try { const v = localStorage.getItem("kaoage_" + id); if (v !== null) $(id).value = v; } catch (e) {}
+  const show = () => { $(id + "V").textContent = $(id).value; drawBand(); };
+  $(id).addEventListener("input", () => { show(); try { localStorage.setItem("kaoage_" + id, $(id).value); } catch (e) {} });
+  show();
+}
+let base = null;
+try { const b = localStorage.getItem("kaoage_base"); if (b !== null) base = Number(b); } catch (e) {}
+
+function drawBand() {
+  const tol = Number($("tol").value);
+  $("band").style.left = "0"; $("band").style.width = (tol / 45 * 100) + "%";
+}
+
+// ---- 曲（このiPhoneの中に保存しておく） ----
+let songs = [], idx = 0, urls = [];
+function openDB() {
+  return new Promise((ok, ng) => {
+    const r = indexedDB.open("kaoage", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("songs");
+    r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error);
+  });
+}
+async function saveSongs(list) {
+  try {
+    const db = await openDB(); const tx = db.transaction("songs", "readwrite");
+    tx.objectStore("songs").put(list.map(s => ({name: s.name, blob: s.blob})), "list");
+  } catch (e) {}
+}
+async function loadSongs() {
+  try {
+    const db = await openDB();
+    const list = await new Promise(ok => { const r = db.transaction("songs").objectStore("songs").get("list"); r.onsuccess = () => ok(r.result || []); r.onerror = () => ok([]); });
+    setSongs(list);
+  } catch (e) {}
+}
+// 曲ごとに再生用のアドレスを1回だけ作る（入れかえても、鳴っている曲は途切れない）
+function setSongs(list, keep) {
+  const cur = songs[idx];
+  for (const s of songs) if (!list.includes(s) && s.url) URL.revokeObjectURL(s.url);
+  for (const s of list) if (!s.url) s.url = URL.createObjectURL(s.blob);
+  songs = list; urls = list.map(s => s.url);
+  const k = keep && cur ? list.indexOf(cur) : -1;
+  if (k >= 0) idx = k;   // 鳴っている曲はそのまま
+  else {
+    idx = 0;
+    if (playing) hardStop();
+    if (urls.length) audio.src = urls[0]; else audio.removeAttribute("src");
+  }
+  drawSongs();
+}
+function drawSongs() {
+  const box = $("songs"); box.textContent = "";
+  if (!songs.length) { box.textContent = "曲：まだ選んでいません"; return; }
+  songs.forEach((s, i) => {
+    const row = document.createElement("div"); row.className = "yi" + (i === idx ? " sel" : "");
+    const name = document.createElement("span"); name.textContent = (i === idx ? "♪ " : "") + s.name;
+    const del = document.createElement("button"); del.className = "sub"; del.textContent = "消す";
+    del.addEventListener("click", () => {
+      const list = songs.filter(x => x !== s);
+      setSongs(list, s !== songs[idx]); saveSongs(list);
+    });
+    row.append(name, del); box.append(row);
+  });
+}
+$("files").addEventListener("change", e => {
+  const add = [...e.target.files]
+    .filter(f => !songs.some(s => s.name === f.name && s.blob.size === f.size))
+    .map(f => ({name: f.name, blob: f}));
+  e.target.value = "";
+  if (!add.length) return;
+  const list = songs.concat(add);
+  setSongs(list, true); saveSongs(list);
+});
+audio.addEventListener("ended", () => {
+  if (!urls.length) return;
+  idx = (idx + 1) % urls.length; audio.src = urls[idx]; drawSongs();
+  if (playing) audio.play().catch(() => {});
+});
+loadSongs();
+
+// ---- 音量をゆっくり上げ下げする ----
+let ctx = null, gain = null, playing = false, pauseTimer = null;
+function setupAudio() {
+  if (ctx) return;
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ctx.createMediaElementSource(audio);
+  gain = ctx.createGain(); gain.gain.value = 0;
+  src.connect(gain).connect(ctx.destination);
+}
+// ---- YouTube ----
+let mode = "music";
+try { mode = localStorage.getItem("kaoage_mode") || "music"; } catch (e) {}
+let ytVideos = [];
+try { ytVideos = JSON.parse(localStorage.getItem("kaoage_yt") || "[]"); } catch (e) {}
+let ytSel = null;
+try { ytSel = localStorage.getItem("kaoage_ytSel"); } catch (e) {}
+let player = null, ytReady = false, ytUnlocked = false, lastYtFix = 0;
+
+function saveYt() {
+  try { localStorage.setItem("kaoage_yt", JSON.stringify(ytVideos)); localStorage.setItem("kaoage_ytSel", ytSel || ""); } catch (e) {}
+}
+function videoId(text) {
+  const m = String(text).match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/live\/|\/embed\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : (/^[A-Za-z0-9_-]{11}$/.test(String(text).trim()) ? String(text).trim() : null);
+}
+function drawYtList() {
+  const box = $("ytList"); box.textContent = "";
+  for (const v of ytVideos) {
+    const row = document.createElement("div"); row.className = "yi" + (v.id === ytSel ? " sel" : "");
+    const name = document.createElement("span"); name.textContent = (v.id === ytSel ? "▶ " : "") + (v.title || v.id);
+    const pick = document.createElement("button"); pick.className = "sub"; pick.textContent = "選ぶ";
+    pick.addEventListener("click", () => selectYt(v.id));
+    const del = document.createElement("button"); del.className = "sub"; del.textContent = "消す";
+    del.addEventListener("click", () => {
+      ytVideos = ytVideos.filter(x => x.id !== v.id);
+      if (ytSel === v.id) ytSel = ytVideos[0] ? ytVideos[0].id : null;
+      saveYt(); drawYtList(); if (ytSel) selectYt(ytSel);
+    });
+    row.append(name, pick, del); box.append(row);
+  }
+}
+function selectYt(id) {
+  ytSel = id; saveYt(); drawYtList();
+  hardStop();
+  if (player && ytReady) player.cueVideoById(id);
+  else loadYtApi();
+}
+$("ytAdd").addEventListener("click", () => {
+  const id = videoId($("ytUrl").value);
+  if (!id) { $("ytUrl").value = ""; $("ytUrl").placeholder = "アドレスが読めませんでした。もう一度貼りつけてください"; return; }
+  if (!ytVideos.some(v => v.id === id)) ytVideos.push({id, title: ""});
+  $("ytUrl").value = ""; selectYt(id);
+});
+function loadYtApi() {
+  if (window.YT && window.YT.Player) { makePlayer(); return; }
+  if (document.getElementById("ytApi")) return;
+  window.onYouTubeIframeAPIReady = makePlayer;
+  const s = document.createElement("script"); s.id = "ytApi"; s.src = "https://www.youtube.com/iframe_api";
+  document.head.append(s);
+}
+function makePlayer() {
+  if (player || !ytSel) return;
+  player = new YT.Player("yt", {
+    videoId: ytSel,
+    playerVars: {playsinline: 1, rel: 0},
+    events: {
+      onReady: () => { ytReady = true; },
+      onStateChange: e => {
+        if (e.data === YT.PlayerState.PLAYING) {
+          ytUnlocked = true;
+          const d = player.getVideoData ? player.getVideoData() : null;
+          const v = ytVideos.find(x => x.id === ytSel);
+          if (d && d.title && v && v.title !== d.title) { v.title = d.title; saveYt(); drawYtList(); }
+        }
+        if (e.data === YT.PlayerState.ENDED && playing) player.playVideo();
+      }
+    }
+  });
+}
+function setMode(m) {
+  hardStop(); mode = m;
+  try { localStorage.setItem("kaoage_mode", m); } catch (e) {}
+  $("mMusic").classList.toggle("sel", m === "music"); $("mYt").classList.toggle("sel", m === "yt");
+  $("musicBox").hidden = m !== "music"; $("ytBox").hidden = m !== "yt"; $("ytWrap").hidden = m !== "yt";
+  if (m === "yt") { drawYtList(); if (ytSel) loadYtApi(); }
+}
+$("mMusic").addEventListener("click", () => setMode("music"));
+$("mYt").addEventListener("click", () => setMode("yt"));
+
+// YouTubeは、動画の状態を「進める／止める」に合わせ直す
+function fixYt(t) {
+  if (mode !== "yt" || !player || !ytReady || !ytUnlocked || t - lastYtFix < 1) return;
+  lastYtFix = t;
+  const st = player.getPlayerState();
+  if (playing && st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING) player.playVideo();
+  if (!playing && st === YT.PlayerState.PLAYING) player.pauseVideo();
+}
+
+function play() {
+  if (playing) return;
+  if (mode === "yt") {
+    if (!player || !ytReady || !ytUnlocked) return;
+    playing = true; player.playVideo(); return;
+  }
+  if (!urls.length) return;
+  playing = true; clearTimeout(pauseTimer);
+  ctx.resume(); audio.play().catch(() => {});
+  gain.gain.cancelScheduledValues(ctx.currentTime);
+  gain.gain.setTargetAtTime(1, ctx.currentTime, 0.25);
+}
+function pause() {
+  if (!playing) return;
+  playing = false;
+  if (mode === "yt") { if (player && ytReady) player.pauseVideo(); return; }
+  gain.gain.cancelScheduledValues(ctx.currentTime);
+  gain.gain.setTargetAtTime(0, ctx.currentTime, 0.2);
+  pauseTimer = setTimeout(() => { if (!playing) audio.pause(); }, 900);
+}
+
+// ---- 顔の向きを見る ----
+let landmarker = null, lastPitch = null, upSince = null, downSince = null, lastRun = 0;
+let stream = null, running = false, wakeLock = null;
+
+$("start").addEventListener("click", async () => {
+  $("start").disabled = true;
+  setupAudio(); ctx.resume();
+  stateEl.textContent = "準備しています…";
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "user", width: 640, height: 480}, audio: false});
+    video.srcObject = stream; await video.play();
+  } catch (e) {
+    stateEl.textContent = "カメラが使えません"; info.textContent = "カメラの使用を「許可」してください";
+    $("start").disabled = false; return;
+  }
+  if (!landmarker) try {
+    const fs = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    landmarker = await FaceLandmarker.createFromOptions(fs, {
+      baseOptions: {modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", delegate: "GPU"},
+      runningMode: "VIDEO", numFaces: 1, outputFacialTransformationMatrixes: true
+    });
+  } catch (e) {
+    stateEl.textContent = "読み込みに失敗しました"; info.textContent = "インターネットにつないで、もう一度開いてください";
+    $("start").disabled = false; return;
+  }
+  $("calib").disabled = false; $("stop").disabled = false;
+  $("start").textContent = "動いています";
+  running = true; upSince = null; downSince = null;
+  keepAwake();
+  requestAnimationFrame(loop);
+});
+
+// 「おわる」：音楽をすぐ止めて、カメラも止める
+$("stop").addEventListener("click", () => {
+  running = false; hardStop();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; video.srcObject = null; lastPitch = null;
+  try { if (wakeLock) wakeLock.release(); } catch (e) {}
+  wakeLock = null;
+  $("calib").disabled = true; $("stop").disabled = true;
+  $("start").disabled = false; $("start").textContent = "はじめる";
+  show("", "おわりました", "もう一度使うときは「はじめる」を押してください");
+});
+
+// 音楽をすぐ止める（ゆっくりではなく）
+function hardStop() {
+  playing = false; clearTimeout(pauseTimer);
+  if (gain) { gain.gain.cancelScheduledValues(ctx.currentTime); gain.gain.value = 0; }
+  audio.pause();
+  try { if (player && ytReady) player.pauseVideo(); } catch (e) {}
+}
+
+// ほかのアプリに切り替えたり、画面を消したりしたら、音楽を止める
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { hardStop(); upSince = null; downSince = null; }
+});
+
+$("calib").addEventListener("click", () => {
+  if (lastPitch === null) { info.textContent = "顔が見えていません。カメラの前に顔を向けてください"; return; }
+  base = lastPitch;
+  try { localStorage.setItem("kaoage_base", String(base)); } catch (e) {}
+  info.textContent = "今の向きを「前」にしました";
+});
+
+function loop(now) {
+  if (!running) return;
+  requestAnimationFrame(loop);
+  if (now - lastRun < 66) return;   // 1秒に15回くらい
+  lastRun = now;
+  if (video.readyState < 2) return;
+  const res = landmarker.detectForVideo(video, now);
+  const m = res.facialTransformationMatrixes && res.facialTransformationMatrixes[0];
+  lastPitch = m ? Math.atan2(m.data[6], m.data[10]) * 180 / Math.PI : null;
+  decide(now / 1000);
+}
+
+function decide(t) {
+  const tol = Number($("tol").value);
+  const startDelay = Number($("startDelay").value), stopDelay = Number($("stopDelay").value);
+  if (base === null) {
+    show("wait", "「今の顔の向きを前にする」を押してください", lastPitch === null ? "顔が見えていません" : "顔が見えています");
+    return;
+  }
+  const dev = lastPitch === null ? null : Math.abs(((lastPitch - base) % 360 + 540) % 360 - 180);
+  $("bar").style.left = dev === null ? "100%" : Math.min(dev / 45, 1) * 100 + "%";
+  const up = dev !== null && dev <= tol;
+  if (up) {
+    downSince = null; if (upSince === null) upSince = t;
+    if (!playing && t - upSince >= startDelay) play();
+  } else {
+    upSince = null; if (downSince === null) downSince = t;
+    if (playing && t - downSince >= stopDelay) pause();
+  }
+  const detail = dev === null ? "顔が見えていません" : "「前」からのずれ：" + Math.round(dev) + "度";
+  fixYt(t);
+  if (mode === "yt") {
+    if (!ytSel) show("wait", "動画を選んでください", detail);
+    else if (!ytUnlocked) show("wait", "動画を1回指で押して再生してください", detail);
+    else if (playing) show("on", "▶ 進んでいます", detail);
+    else show("", "止まっています", detail);
+    return;
+  }
+  if (!urls.length) show("wait", "曲を選んでください", detail);
+  else if (playing) show("on", "♪ 鳴っています", detail);
+  else show("", "止まっています", detail);
+}
+
+function show(cls, text, detail) {
+  stateEl.className = cls; stateEl.textContent = text; info.textContent = detail;
+}
+
+// 画面が暗くならないようにする
+setMode(mode === "yt" ? "yt" : "music");
+
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState === "visible" && running) { try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+});
+</script>
+</body>
+</html>
